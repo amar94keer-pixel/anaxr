@@ -14,7 +14,7 @@ from anaxr import COIN, COIN_NAME, TICKER
 from anaxr.consensus import ChainParams
 from anaxr.crypto import htlc_address, is_valid_address, make_htlc_script, make_multisig_script, multisig_address, sha512
 from anaxr.mainnet import ensure_mainnet_genesis
-from anaxr.miner import build_candidate_block, mine_block
+from anaxr.miner import build_candidate_block, mine_candidate_block
 from anaxr.models import Block, bits_to_difficulty, bits_to_target
 from anaxr.node import build_signed_transaction
 from anaxr.storage import ChainStorage, WalletStore
@@ -358,11 +358,13 @@ class WebLaunchpadApp:
             return {"ok": True, "height": self.chain.height, "hash": block.block_hash()}
 
     def mine(self, address: str, blocks: int = 1, workers: int | None = None) -> dict[str, Any]:
-        workers_count = workers or max(1, (os.cpu_count() or 2) // 2)
         last_rate = 0.0
         for _ in range(max(1, min(20, blocks))):
             with self.lock:
-                res = mine_block(self.chain, reward_address=address, workers=workers_count)
+                candidate = build_candidate_block(self.chain, reward_address=address)
+            # Mine without holding self.lock so /api/overview stays instant
+            res = mine_candidate_block(candidate, workers=workers or 1)
+            with self.lock:
                 ok, err = self.chain.add_block(res.block)
                 if not ok:
                     return {"ok": False, "error": err}
@@ -370,6 +372,11 @@ class WebLaunchpadApp:
                 self.storage.save_mempool(self.chain)
                 last_rate = res.hashrate
         return {"ok": True, "mined": blocks, "hashrate": last_rate, "height": self.chain.height}
+
+
+class _ReusableWebServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 def make_web_server(app: WebLaunchpadApp, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
@@ -445,4 +452,4 @@ def make_web_server(app: WebLaunchpadApp, host: str = "127.0.0.1", port: int = 8
             except (KeyError, ValueError, json.JSONDecodeError) as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return _ReusableWebServer((host, port), Handler)
