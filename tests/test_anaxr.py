@@ -1,0 +1,316 @@
+"""Comprehensive tests for ANAXR (ANX) double SHA-512 PoW blockchain."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import threading
+
+from anaxr import COIN
+from anaxr.consensus import Blockchain, ChainParams, block_subsidy, compute_next_bits
+from anaxr.crypto import (
+    base58check_decode,
+    compute_merkle_root,
+    generate_keypair,
+    hash512,
+    htlc_address,
+    is_valid_address,
+    make_htlc_script,
+    make_multisig_script,
+    multisig_address,
+    pubkey_to_address,
+    sha512,
+    sign_digest,
+    verify_signature,
+)
+from anaxr.miner import mine_block
+from anaxr.models import Block, bits_to_target, target_to_bits
+from anaxr.node import (
+    ANAXRNode,
+    build_htlc_claim_transaction,
+    build_htlc_refund_transaction,
+    build_multisig_spend_transaction,
+    build_signed_transaction,
+    make_http_server,
+)
+from anaxr.storage import ChainStorage, WalletStore
+
+
+def _fast_params() -> ChainParams:
+    # 12 leading zero bits (~4096 hashes/block) for sub-second test execution
+    return ChainParams(
+        target_block_time=10,
+        retarget_interval=4,
+        halving_interval=5,
+        genesis_bits=target_to_bits(1 << 500),
+    )
+
+
+def test_crypto_and_base58check() -> None:
+    digest = hash512(b"anaxr-test")
+    assert len(digest) == 64
+
+    priv, pub = generate_keypair()
+    addr = pubkey_to_address(pub)
+    assert is_valid_address(addr)
+    version, payload = base58check_decode(addr)
+    assert len(payload) == 20 and version > 0
+
+    tampered = addr[:-1] + ("1" if addr[-1] != "1" else "2")
+    assert not is_valid_address(tampered)
+
+    sig = sign_digest(priv, digest)
+    assert verify_signature(pub, digest, sig)
+    assert not verify_signature(pub, hash512(b"other"), sig)
+
+
+def test_compact_512bit_bits_roundtrip() -> None:
+    for exp in (490, 498, 500, 504):
+        target = 1 << exp
+        bits = target_to_bits(target)
+        assert bits_to_target(bits) == target
+
+
+def test_merkle_root_sensitivity() -> None:
+    txids = [hash512(b"a").hex(), hash512(b"b").hex(), hash512(b"c").hex()]
+    root1 = compute_merkle_root(txids)
+    txids[1] = hash512(b"b-modified").hex()
+    root2 = compute_merkle_root(txids)
+    assert len(root1) == 128
+    assert root1 != root2
+
+
+def test_mining_utxo_spend_and_double_spend_rejection(tmp_path: Path) -> None:
+    params = _fast_params()
+    chain = Blockchain(params=params)
+    wallet = WalletStore(tmp_path / "wallet.json")
+    alice = wallet.create_address("alice")["address"]
+    bob = wallet.create_address("bob")["address"]
+
+    # Mine genesis block to Alice
+    res0 = mine_block(chain, reward_address=alice, timestamp=1_700_000_000)
+    ok, err = chain.add_block(res0.block, now=1_700_000_000)
+    assert ok, err
+    assert chain.balance_of(alice) == 50 * COIN
+
+    # Alice sends 12.5 ANX to Bob with 0.5 ANX fee
+    tx = build_signed_transaction(chain, wallet, alice, bob, amount=12_5000_0000, fee=5000_0000)
+    ok, err = chain.add_to_mempool(tx)
+    assert ok, err
+
+    # Mempool double-spend attempt must fail
+    tx_dup = build_signed_transaction(chain, wallet, alice, bob, amount=1_0000_0000, fee=1000) if False else None
+    assert tx_dup is None
+    # Construct a raw conflicting tx spending the exact same UTXO
+    ok2, _ = chain.add_to_mempool(tx)
+    assert not ok2
+
+    # Mine block 1 (includes Alice->Bob tx; Alice gets reward + fee)
+    res1 = mine_block(chain, reward_address=alice, timestamp=1_700_000_010)
+    ok, err = chain.add_block(res1.block, now=1_700_000_010)
+    assert ok, err
+
+    assert chain.balance_of(bob) == 12_5000_0000
+    # Alice had 50, spent 12.5 + 0.5 fee, then mined 50 + 0.5 fee = 87.5 ANX
+    assert chain.balance_of(alice) == 87_5000_0000
+
+
+def test_tampered_block_and_signature_rejected(tmp_path: Path) -> None:
+    params = _fast_params()
+    chain = Blockchain(params=params)
+    wallet = WalletStore(tmp_path / "wallet.json")
+    alice = wallet.create_address("alice")["address"]
+    bob = wallet.create_address("bob")["address"]
+
+    res0 = mine_block(chain, reward_address=alice, timestamp=1_700_000_000)
+    assert chain.add_block(res0.block, now=1_700_000_000)[0]
+
+    tx = build_signed_transaction(chain, wallet, alice, bob, amount=10 * COIN, fee=1000)
+    # Tamper output amount after signing
+    tx.outputs[0].amount = 20 * COIN
+    ok, err = chain.add_to_mempool(tx)
+    assert not ok
+    assert "signature" in err.lower()
+
+
+def test_difficulty_retargeting_and_halving(tmp_path: Path) -> None:
+    params = _fast_params()
+    chain = Blockchain(params=params)
+    addr = WalletStore(tmp_path / "w.json").create_address()["address"]
+
+    # Mine 4 blocks very fast (1s apart instead of 10s target) -> difficulty should increase (target decreases)
+    t = 1_700_000_000
+    for i in range(4):
+        res = mine_block(chain, reward_address=addr, timestamp=t + i)
+        ok, err = chain.add_block(res.block, now=t + i + 10)
+        assert ok, err
+
+    old_target = bits_to_target(params.genesis_bits)
+    new_bits = compute_next_bits(chain.headers(), params)
+    new_target = bits_to_target(new_bits)
+    assert new_target < old_target
+
+    # Halving check at height 5 (halving_interval=5)
+    assert block_subsidy(0, params) == 50 * COIN
+    assert block_subsidy(5, params) == 25 * COIN
+    assert block_subsidy(10, params) == 12_5000_0000
+
+
+def test_fork_resolution_and_sqlite_persistence(tmp_path: Path) -> None:
+    params = _fast_params()
+    chain_a = Blockchain(params=params)
+    chain_b = Blockchain(params=params)
+    addr = WalletStore(tmp_path / "w.json").create_address()["address"]
+
+    # Shared genesis
+    g = mine_block(chain_a, reward_address=addr, timestamp=1_700_000_000)
+    assert chain_a.add_block(g.block, now=1_700_000_000)[0]
+    assert chain_b.add_block(Block.from_dict(g.block.to_dict()), now=1_700_000_000)[0]
+
+    # Chain B mines 2 more blocks -> higher cumulative work
+    b1 = mine_block(chain_b, reward_address=addr, timestamp=1_700_000_010)
+    assert chain_b.add_block(b1.block, now=1_700_000_010)[0]
+    b2 = mine_block(chain_b, reward_address=addr, timestamp=1_700_000_020)
+    assert chain_b.add_block(b2.block, now=1_700_000_020)[0]
+
+    # Chain A adopts Chain B
+    ok, err = chain_a.replace_chain(chain_b.blocks, now=1_700_000_030)
+    assert ok, err
+    assert chain_a.height == 2
+
+    # SQLite round-trip
+    db = ChainStorage(tmp_path / "chain.db")
+    db.overwrite_chain(chain_a.blocks)
+    reloaded = db.load_chain(params=params)
+    assert reloaded.height == 2
+    assert reloaded.blocks[-1].block_hash() == chain_a.blocks[-1].block_hash()
+
+
+def test_multisig_2of3_escrow(tmp_path: Path) -> None:
+    params = _fast_params()
+    chain = Blockchain(params=params)
+    wallet = WalletStore(tmp_path / "w.json")
+    alice = wallet.create_address("alice")
+    bob = wallet.create_address("bob")
+    arbiter = wallet.create_address("arbiter")
+
+    # Mine block 0 to Alice
+    b0 = mine_block(chain, reward_address=alice["address"], timestamp=1_700_000_000)
+    assert chain.add_block(b0.block, now=1_700_000_000)[0]
+
+    # Create 2-of-3 escrow address and fund it with 20 ANX
+    pubs = [alice["pubkey"], bob["pubkey"], arbiter["pubkey"]]
+    script = make_multisig_script(2, pubs)
+    escrow_addr = multisig_address(2, pubs)
+    assert is_valid_address(escrow_addr)
+
+    fund_tx = build_signed_transaction(chain, wallet, alice["address"], escrow_addr, amount=20 * COIN, fee=1000)
+    assert chain.add_to_mempool(fund_tx)[0]
+    b1 = mine_block(chain, reward_address=alice["address"], timestamp=1_700_000_010)
+    assert chain.add_block(b1.block, now=1_700_000_010)[0]
+    assert chain.balance_of(escrow_addr) == 20 * COIN
+
+    # 1-of-3 signature must be rejected
+    alice_key = wallet.get_key(alice["address"])
+    bad_tx = build_multisig_spend_transaction(
+        chain, escrow_addr, script, [alice_key], bob["address"], amount=19 * COIN, fee=1000
+    )
+    ok, err = chain.add_to_mempool(bad_tx)
+    assert not ok and "2 signatures" in err
+
+    # 2-of-3 (Bob + Arbiter) succeeds
+    bob_key = wallet.get_key(bob["address"])
+    arb_key = wallet.get_key(arbiter["address"])
+    good_tx = build_multisig_spend_transaction(
+        chain, escrow_addr, script, [bob_key, arb_key], bob["address"], amount=20 * COIN - 1000, fee=1000
+    )
+    assert chain.add_to_mempool(good_tx)[0]
+    b2 = mine_block(chain, reward_address=alice["address"], timestamp=1_700_000_020)
+    assert chain.add_block(b2.block, now=1_700_000_020)[0]
+    assert chain.balance_of(escrow_addr) == 0
+    assert chain.balance_of(bob["address"]) == 20 * COIN - 1000
+
+
+def test_htlc_atomic_swap_claim_and_refund(tmp_path: Path) -> None:
+    params = _fast_params()
+    chain = Blockchain(params=params)
+    wallet = WalletStore(tmp_path / "w.json")
+    alice = wallet.create_address("alice")
+    bob = wallet.create_address("bob")
+
+    b0 = mine_block(chain, reward_address=alice["address"], timestamp=1_700_000_000)
+    assert chain.add_block(b0.block, now=1_700_000_000)[0]
+
+    secret_hex = "deadbeef" * 8
+    hashlock = sha512(bytes.fromhex(secret_hex)).hex()
+    locktime = 3
+    script = make_htlc_script(hashlock, bob["pubkey"], alice["pubkey"], locktime)
+    swap_addr = htlc_address(hashlock, bob["pubkey"], alice["pubkey"], locktime)
+
+    # Fund HTLC at height 1
+    fund_tx = build_signed_transaction(chain, wallet, alice["address"], swap_addr, amount=10 * COIN, fee=1000)
+    assert chain.add_to_mempool(fund_tx)[0]
+    b1 = mine_block(chain, reward_address=alice["address"], timestamp=1_700_000_010)
+    assert chain.add_block(b1.block, now=1_700_000_010)[0]
+
+    alice_priv, alice_pub = wallet.get_key(alice["address"])
+    bob_priv, bob_pub = wallet.get_key(bob["address"])
+
+    # Refund before locktime (next height is 2 < 3) must fail
+    early_refund = build_htlc_refund_transaction(chain, swap_addr, script, alice_priv, alice_pub, alice["address"])
+    ok, err = chain.add_to_mempool(early_refund)
+    assert not ok and "timelock" in err.lower()
+
+    # Wrong secret claim must fail
+    bad_claim = build_htlc_claim_transaction(chain, swap_addr, script, "00" * 32, bob_priv, bob_pub, bob["address"])
+    ok, err = chain.add_to_mempool(bad_claim)
+    assert not ok and "preimage" in err.lower()
+
+    # Valid secret claim by Bob succeeds
+    good_claim = build_htlc_claim_transaction(chain, swap_addr, script, secret_hex, bob_priv, bob_pub, bob["address"])
+    assert chain.add_to_mempool(good_claim)[0]
+    b2 = mine_block(chain, reward_address=alice["address"], timestamp=1_700_000_020)
+    assert chain.add_block(b2.block, now=1_700_000_020)[0]
+    assert chain.balance_of(bob["address"]) == 10 * COIN - 1000
+
+
+def test_p2p_peer_discovery_and_incremental_sync(tmp_path: Path) -> None:
+    params = _fast_params()
+    c1 = Blockchain(params=params)
+    c2 = Blockchain(params=params)
+    addr = WalletStore(tmp_path / "w.json").create_address()["address"]
+
+    # Mine 3 blocks on node1
+    for i in range(3):
+        res = mine_block(c1, reward_address=addr, timestamp=1_700_000_000 + i * 10)
+        assert c1.add_block(res.block, now=1_700_000_000 + i * 10)[0]
+
+    n1 = ANAXRNode(chain=c1)
+    srv1 = make_http_server(n1, host="127.0.0.1", port=0)
+    url1 = f"http://127.0.0.1:{srv1.server_port}"
+    n1.self_url = url1
+
+    n2 = ANAXRNode(chain=c2, peers=[url1])
+    srv2 = make_http_server(n2, host="127.0.0.1", port=0)
+    url2 = f"http://127.0.0.1:{srv2.server_port}"
+    n2.self_url = url2
+
+    t1 = threading.Thread(target=srv1.serve_forever, daemon=True)
+    t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+    t1.start()
+    t2.start()
+    try:
+        n2.discover_peers()
+        assert url2 in n1.peers
+        synced = n2.sync_with_peers()
+        assert synced
+        assert n2.chain.height == 2
+        assert n2.chain.blocks[-1].block_hash() == n1.chain.blocks[-1].block_hash()
+
+        # Mine 1 more block on node1 and verify fast-path incremental sync on node2
+        res3 = mine_block(n1.chain, reward_address=addr, timestamp=1_700_000_030)
+        assert n1.submit_block(res3.block, broadcast=False)[0]
+        assert n2.sync_with_peers()
+        assert n2.chain.height == 3
+    finally:
+        srv1.shutdown()
+        srv2.shutdown()

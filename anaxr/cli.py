@@ -1,0 +1,173 @@
+"""Command-line interface for ANAXR (ANX) wallet, miner, and node."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from anaxr import COIN, COIN_NAME, TICKER
+from anaxr.consensus import ChainParams
+from anaxr.crypto import htlc_address, make_htlc_script, make_multisig_script, multisig_address, sha512
+from anaxr.miner import mine_block
+from anaxr.models import bits_to_difficulty, bits_to_target
+from anaxr.node import ANAXRNode, build_signed_transaction, make_http_server
+from anaxr.storage import ChainStorage, WalletStore
+
+
+def _default_data_dir() -> Path:
+    return Path.cwd() / ".anaxr_data"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="anaxr", description=f"{COIN_NAME} ({TICKER}) SHA-512 PoW CLI")
+    parser.add_argument("--data-dir", type=Path, default=_default_data_dir(), help="Directory for chain DB and wallet")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # wallet
+    w_parser = sub.add_parser("wallet", help="Manage ANAXR wallet addresses")
+    w_sub = w_parser.add_subparsers(dest="wallet_cmd", required=True)
+    w_new = w_sub.add_parser("new", help="Generate a new ANAXR address")
+    w_new.add_argument("--label", default="", help="Optional label")
+    w_sub.add_parser("list", help="List saved wallet addresses")
+    w_bal = w_sub.add_parser("balance", help="Check address balance")
+    w_bal.add_argument("address", help="ANAXR Base58Check address")
+
+    # send
+    s_parser = sub.add_parser("send", help="Create and sign a transaction into the local mempool")
+    s_parser.add_argument("--from", dest="from_addr", required=True, help="Sender address")
+    s_parser.add_argument("--to", dest="to_addr", required=True, help="Recipient address")
+    s_parser.add_argument("--amount", type=float, required=True, help="Amount in ANX")
+    s_parser.add_argument("--fee", type=float, default=0.0001, help="Fee in ANX")
+
+    # mine
+    m_parser = sub.add_parser("mine", help="Mine ANAXR blocks with double SHA-512 PoW")
+    m_parser.add_argument("--address", required=True, help="Reward address")
+    m_parser.add_argument("--blocks", type=int, default=1, help="Number of blocks to mine")
+    m_parser.add_argument("--workers", type=int, default=1, help="CPU worker processes")
+
+    # status
+    sub.add_parser("status", help="Show local chain status")
+
+    # escrow (2-of-3 / M-of-N multisig)
+    e_parser = sub.add_parser("escrow-new", help="Create an M-of-N multisig escrow address")
+    e_parser.add_argument("--required", type=int, default=2, help="Required signatures (default: 2)")
+    e_parser.add_argument("--pubkeys", nargs="+", required=True, help="Participant compressed pubkey hex strings")
+
+    # htlc (atomic swap)
+    h_parser = sub.add_parser("htlc-new", help="Create an HTLC atomic-swap address")
+    h_parser.add_argument("--secret-hex", help="Optional preimage hex (if omitted, provide --hashlock)")
+    h_parser.add_argument("--hashlock", help="128-char SHA-512 hashlock hex")
+    h_parser.add_argument("--recipient-pubkey", required=True, help="Recipient compressed pubkey hex")
+    h_parser.add_argument("--refund-pubkey", required=True, help="Refund compressed pubkey hex")
+    h_parser.add_argument("--locktime", type=int, required=True, help="Block height after which refund is valid")
+
+    # node
+    n_parser = sub.add_parser("node", help="Run an HTTP/JSON P2P+RPC node")
+    n_parser.add_argument("--host", default="127.0.0.1")
+    n_parser.add_argument("--port", type=int, default=8333)
+    n_parser.add_argument("--self-url", default=None, help="Advertised URL for peer discovery")
+    n_parser.add_argument("--peers", nargs="*", default=[], help="Seed peer URLs, e.g. http://127.0.0.1:8334")
+    n_parser.add_argument("--sync-interval", type=float, default=15.0, help="Background peer sync interval (sec)")
+
+    args = parser.parse_args(argv)
+    data_dir: Path = args.data_dir
+    storage = ChainStorage(data_dir / "chain.db")
+    wallet = WalletStore(data_dir / "wallet.json")
+    params = ChainParams()
+    chain = storage.load_chain(params=params)
+
+    if args.command == "wallet":
+        if args.wallet_cmd == "new":
+            created = wallet.create_address(label=args.label)
+            print(f"Created {COIN_NAME} address: {created['address']} (label={created['label']!r})")
+        elif args.wallet_cmd == "list":
+            entries = wallet.list_addresses()
+            if not entries:
+                print("No addresses in wallet yet. Run `anaxr wallet new`.")
+            for item in entries:
+                bal = chain.balance_of(item["address"]) / COIN
+                print(f"{item['address']}  |  {bal:.8f} {TICKER}  |  label={item['label']!r}")
+        elif args.wallet_cmd == "balance":
+            bal = chain.balance_of(args.address) / COIN
+            print(f"{args.address}: {bal:.8f} {TICKER}")
+        return 0
+
+    if args.command == "send":
+        amount_units = round(args.amount * COIN)
+        fee_units = round(args.fee * COIN)
+        tx = build_signed_transaction(chain, wallet, args.from_addr, args.to_addr, amount_units, fee_units)
+        ok, err = chain.add_to_mempool(tx)
+        if not ok:
+            print(f"Failed: {err}")
+            return 1
+        storage.save_mempool(chain)
+        print(f"Transaction accepted to mempool: {tx.txid()}")
+        return 0
+
+    if args.command == "mine":
+        for i in range(args.blocks):
+            res = mine_block(chain, reward_address=args.address, workers=args.workers)
+            ok, err = chain.add_block(res.block)
+            if not ok:
+                print(f"Mined block rejected: {err}")
+                return 1
+            storage.save_block(chain.height, res.block)
+            storage.save_mempool(chain)
+            print(
+                f"Mined block #{chain.height} | hash={res.block.block_hash()[:24]}... "
+                f"| nonce={res.block.header.nonce} | {res.hashrate:,.0f} H/s ({i + 1}/{args.blocks})"
+            )
+        return 0
+
+    if args.command == "status":
+        max_target = bits_to_target(params.genesis_bits)
+        tip_bits = chain.blocks[-1].header.bits if chain.blocks else params.genesis_bits
+        print(f"Coin:       {COIN_NAME} ({TICKER}) [double SHA-512]")
+        print(f"Height:     {chain.height}")
+        print(f"Difficulty: {bits_to_difficulty(tip_bits, max_target):.6f}")
+        print(f"Minted:     {chain.total_minted / COIN:.8f} {TICKER}")
+        print(f"UTXOs:      {len(chain.utxo_set)}")
+        return 0
+
+    if args.command == "escrow-new":
+        script = make_multisig_script(args.required, args.pubkeys)
+        addr = multisig_address(args.required, args.pubkeys)
+        print(f"Escrow Address: {addr}")
+        print(f"Redeem Script:  {script}")
+        return 0
+
+    if args.command == "htlc-new":
+        if args.secret_hex:
+            hashlock = sha512(bytes.fromhex(args.secret_hex)).hex()
+        elif args.hashlock:
+            hashlock = args.hashlock
+        else:
+            print("Provide either --secret-hex or --hashlock")
+            return 1
+        script = make_htlc_script(hashlock, args.recipient_pubkey, args.refund_pubkey, args.locktime)
+        addr = htlc_address(hashlock, args.recipient_pubkey, args.refund_pubkey, args.locktime)
+        print(f"HTLC Address:   {addr}")
+        print(f"Hashlock:       {hashlock}")
+        print(f"Redeem Script:  {script}")
+        return 0
+
+    if args.command == "node":
+        self_url = args.self_url or f"http://{args.host}:{args.port}"
+        node = ANAXRNode(chain=chain, storage=storage, peers=args.peers, self_url=self_url)
+        node.discover_peers()
+        node.sync_with_peers()
+        node.start_background_sync(interval_sec=args.sync_interval)
+        server = make_http_server(node, host=args.host, port=args.port)
+        print(f"{COIN_NAME} node listening on {self_url} (height={chain.height}, peers={len(node.peers)})")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            node.stop_background_sync()
+            server.shutdown()
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

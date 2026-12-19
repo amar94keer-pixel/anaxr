@@ -1,0 +1,12 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# ANAXR local node data & private wallet keys (NEVER commit)
+.anaxr_data/
+*.db
+wallet.json

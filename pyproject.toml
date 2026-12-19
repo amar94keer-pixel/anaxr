@@ -1,0 +1,10 @@
+[project]
+name = "anaxr"
+version = "0.1.0"
+description = "ANAXR (ANX) — Bitcoin-style double SHA-512 Proof-of-Work cryptocurrency"
+requires-python = ">=3.11"
+dependencies = ["ecdsa>=0.19"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
