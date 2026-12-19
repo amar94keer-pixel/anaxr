@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import threading
@@ -21,6 +22,12 @@ from anaxr.web import WebLaunchpadApp, make_web_server
 
 
 def _default_data_dir() -> Path:
+    env_dir = os.environ.get("ANAXR_DATA_DIR")
+    if env_dir:
+        return Path(env_dir)
+    custom = Path(r"D:\ADK\Documents\AMAR\coinbase\ANAXR")
+    if custom.parent.exists():
+        return custom
     return Path.cwd() / ".anaxr_data"
 
 

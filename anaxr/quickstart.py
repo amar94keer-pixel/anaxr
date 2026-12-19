@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from anaxr import COIN, COIN_NAME, TICKER
-from anaxr.cli import main as cli_main
+from anaxr.cli import _default_data_dir, main as cli_main
 from anaxr.storage import ChainStorage, WalletStore
 
 
@@ -20,7 +20,7 @@ def _get_or_create_default_address(wallet: WalletStore) -> str:
 
 
 def main() -> int:
-    data_dir = Path.cwd() / ".anaxr_data"
+    data_dir = _default_data_dir()
     workers = max(1, (os.cpu_count() or 2) // 2)
 
     while True:

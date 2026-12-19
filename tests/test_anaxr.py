@@ -438,6 +438,19 @@ def test_web_wallet_and_launchpad_api(tmp_path: Path) -> None:
         ov2 = json.loads(urllib.request.urlopen(f"{base}/api/overview", timeout=3).read().decode("utf-8"))
         balances = {w["address"]: w["balance_anx"] for w in ov2["wallets"]}
         assert balances[w2["address"]] == 10.0
+
+        # Mobile /api/work -> solve -> /api/submit flow
+        work = json.loads(urllib.request.urlopen(f"{base}/api/work?address={default_addr}", timeout=3).read().decode("utf-8"))
+        assert work["ok"] and work["height"] == 2
+        from anaxr.crypto import pow_hash
+        prefix = bytes.fromhex(work["header_prefix_hex"])
+        target_b = bytes.fromhex(work["target_hex"])
+        nonce = 0
+        while pow_hash(prefix + nonce.to_bytes(8, "little")) > target_b:
+            nonce += 1
+        work["block"]["header"]["nonce"] = nonce
+        sub = post("/api/submit", {"block": work["block"]})
+        assert sub["ok"] and sub["height"] == 2
     finally:
         srv.shutdown()
 
