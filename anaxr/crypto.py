@@ -34,6 +34,36 @@ def hash160_512(data: bytes) -> bytes:
     return hashlib.blake2b(sha512(data), digest_size=20).digest()
 
 
+SCRATCHPAD_SLOTS = 128  # 128 * 64B = 8 KB scratchpad
+MIX_ROUNDS = 8
+
+
+def pow_hash(header_bytes: bytes) -> bytes:
+    """ANAXR-PoW: SHA-512 -> BLAKE2b-512 8KB scratchpad -> SHA3-512 data-dependent mix -> BLAKE2b-512."""
+    s0 = hashlib.sha512(header_bytes).digest()
+
+    # Stage 1: Fill 8 KB scratchpad sequentially with BLAKE2b-512
+    pad: list[bytes] = [b""] * SCRATCHPAD_SLOTS
+    prev = s0
+    for i in range(SCRATCHPAD_SLOTS):
+        prev = hashlib.blake2b(prev + i.to_bytes(2, "little"), digest_size=64).digest()
+        pad[i] = prev
+
+    # Stage 2: Data-dependent random memory reads mixed with SHA3-512 (Keccak)
+    acc = hashlib.sha3_512(s0).digest()
+    for _ in range(MIX_ROUNDS):
+        idx = int.from_bytes(acc[:4], "little") % SCRATCHPAD_SLOTS
+        acc = hashlib.sha3_512(acc + pad[idx]).digest()
+
+    # Stage 3: Final 512-bit digest
+    return hashlib.blake2b(acc + s0, digest_size=64).digest()
+
+
+def pow_hash_hex(header_bytes: bytes) -> str:
+    """Return ANAXR-PoW 512-bit digest as 128-character hex string."""
+    return pow_hash(header_bytes).hex()
+
+
 def base58_encode(data: bytes) -> str:
     """Encode raw bytes into Base58."""
     num = int.from_bytes(data, "big")

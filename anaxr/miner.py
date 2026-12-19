@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 
 from anaxr.consensus import Blockchain, block_subsidy, make_coinbase_tx, validate_transaction
-from anaxr.crypto import compute_merkle_root, hash512
+from anaxr.crypto import compute_merkle_root, pow_hash
 from anaxr.models import ZERO_HASH_512, Block, BlockHeader, Transaction, bits_to_target
 
 
@@ -65,12 +65,12 @@ def build_candidate_block(chain: Blockchain, reward_address: str, timestamp: int
 
 
 def _search_nonce_range(header_prefix: bytes, target_bytes: bytes, start_nonce: int, step: int) -> tuple[int, int]:
-    """Search nonces `start_nonce, start_nonce + step, ...` until hash <= target_bytes."""
+    """Search nonces `start_nonce, start_nonce + step, ...` until pow_hash <= target_bytes."""
     nonce = start_nonce
     hashes = 0
     while True:
         raw = header_prefix + nonce.to_bytes(8, "little")
-        digest = hash512(raw)
+        digest = pow_hash(raw)
         hashes += 1
         if digest <= target_bytes:
             return nonce, hashes
@@ -83,7 +83,7 @@ def _mp_worker(args: tuple[bytes, bytes, int, int, mp.Event, mp.Queue]) -> None:
     hashes = 0
     while not stop_event.is_set():
         raw = prefix + nonce.to_bytes(8, "little")
-        if hash512(raw) <= target_bytes:
+        if pow_hash(raw) <= target_bytes:
             stop_event.set()
             result_queue.put((nonce, hashes + 1))
             return

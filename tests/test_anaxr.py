@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import io
+import socket
 import threading
+
+import pytest
 
 from anaxr import COIN
 from anaxr.consensus import Blockchain, ChainParams, block_subsidy, compute_next_bits
@@ -32,16 +36,17 @@ from anaxr.node import (
     build_signed_transaction,
     make_http_server,
 )
+from anaxr.p2p import P2PManager, P2PTCPServer, encode_frame, recv_frame, send_frame
 from anaxr.storage import ChainStorage, WalletStore
 
 
 def _fast_params() -> ChainParams:
-    # 12 leading zero bits (~4096 hashes/block) for sub-second test execution
+    # 8 leading zero bits (~256 hashes/block) for fast test execution with ANAXR-PoW
     return ChainParams(
         target_block_time=10,
         retarget_interval=4,
         halving_interval=5,
-        genesis_bits=target_to_bits(1 << 500),
+        genesis_bits=target_to_bits(1 << 504),
     )
 
 
@@ -311,6 +316,64 @@ def test_p2p_peer_discovery_and_incremental_sync(tmp_path: Path) -> None:
         assert n1.submit_block(res3.block, broadcast=False)[0]
         assert n2.sync_with_peers()
         assert n2.chain.height == 3
+    finally:
+        srv1.shutdown()
+        srv2.shutdown()
+
+
+def test_binary_tcp_frame_and_checksum_tamper() -> None:
+    s1, s2 = socket.socketpair()
+    try:
+        send_frame(s1, "ping", {"nonce": 42})
+        cmd, payload = recv_frame(s2)
+        assert cmd == "ping"
+        assert payload == {"nonce": 42}
+
+        # Corrupt 1 byte in the payload -> SHA-512 checksum must reject
+        bad = bytearray(encode_frame("ping", {"nonce": 99}))
+        bad[-1] ^= 0xFF
+        s1.sendall(bytes(bad))
+        with pytest.raises(ValueError, match="checksum"):
+            recv_frame(s2)
+    finally:
+        s1.close()
+        s2.close()
+
+
+def test_binary_tcp_p2p_handshake_discovery_and_sync(tmp_path: Path) -> None:
+    params = _fast_params()
+    c1 = Blockchain(params=params)
+    c2 = Blockchain(params=params)
+    addr = WalletStore(tmp_path / "w.json").create_address()["address"]
+
+    for i in range(3):
+        res = mine_block(c1, reward_address=addr, timestamp=1_700_000_000 + i * 10)
+        assert c1.add_block(res.block, now=1_700_000_000 + i * 10)[0]
+
+    m1 = P2PManager(chain=c1)
+    srv1 = P2PTCPServer(("127.0.0.1", 0), m1)
+    addr1 = f"127.0.0.1:{srv1.server_address[1]}"
+    m1.self_tcp_addr = addr1
+
+    m2 = P2PManager(chain=c2, tcp_peers=[addr1])
+    srv2 = P2PTCPServer(("127.0.0.1", 0), m2)
+    addr2 = f"127.0.0.1:{srv2.server_address[1]}"
+    m2.self_tcp_addr = addr2
+
+    threading.Thread(target=srv1.serve_forever, daemon=True).start()
+    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    try:
+        m2.discover_peers()
+        assert addr2 in m1.tcp_peers
+        assert m2.sync_with_peers()
+        assert m2.chain.height == 2
+        assert m2.chain.blocks[-1].block_hash() == m1.chain.blocks[-1].block_hash()
+
+        # Mine 1 more block on node1 and verify fast-path binary TCP sync
+        res3 = mine_block(m1.chain, reward_address=addr, timestamp=1_700_000_030)
+        assert m1.submit_block(res3.block, broadcast=False)[0]
+        assert m2.sync_with_peers()
+        assert m2.chain.height == 3
     finally:
         srv1.shutdown()
         srv2.shutdown()

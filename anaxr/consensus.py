@@ -29,8 +29,8 @@ from anaxr.models import (
 
 UTXOSet = dict[tuple[str, int], TxOutput]
 
-# Genesis target: 2^498 (14 leading zero bits in 512-bit space; ~16k hashes/block on CPU)
-DEFAULT_GENESIS_TARGET = 1 << 498
+# Genesis target: 2^500 (12 leading zero bits in 512-bit space for ANAXR-PoW)
+DEFAULT_GENESIS_TARGET = 1 << 500
 DEFAULT_GENESIS_BITS = target_to_bits(DEFAULT_GENESIS_TARGET)
 
 
@@ -259,8 +259,8 @@ def validate_block(
         return False, utxo_set, total_minted, f"Invalid bits: expected {expected_bits:#x}, got {header.bits:#x}"
 
     target = bits_to_target(header.bits)
-    block_hash_int = int(header.block_hash(), 16)
-    if block_hash_int > target:
+    pow_hash_int = int(header.pow_hash(), 16)
+    if pow_hash_int > target:
         return False, utxo_set, total_minted, "Proof-of-Work hash does not meet target"
 
     if not block.transactions:
@@ -325,6 +325,12 @@ class Blockchain:
     def add_block(self, block: Block, now: int | None = None) -> tuple[bool, str]:
         height = len(self.blocks)
         prev_header = self.blocks[-1].header if self.blocks else None
+        if height > 0:
+            # Median-Time-Past (MTP) of last 11 blocks prevents timestamp backdating for difficulty gaming
+            recent_ts = sorted(b.header.timestamp for b in self.blocks[-11:])
+            mtp = recent_ts[len(recent_ts) // 2]
+            if block.header.timestamp < mtp:
+                return False, "Block timestamp is below Median-Time-Past"
         expected_bits = self.next_bits()
         ok, new_utxo, new_minted, err = validate_block(
             block=block,
@@ -378,6 +384,9 @@ class Blockchain:
         """Validate a full candidate chain and adopt it if its cumulative work is strictly higher."""
         if not candidate_blocks:
             return False, "Candidate chain is empty"
+
+        if self.blocks and candidate_blocks[0].block_hash() != self.blocks[0].block_hash():
+            return False, "Candidate chain has a different genesis block"
 
         temp = Blockchain(params=self.params)
         for blk in candidate_blocks:

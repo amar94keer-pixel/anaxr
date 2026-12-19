@@ -7,7 +7,7 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any
 
-from anaxr.crypto import hash512, hash512_hex
+from anaxr.crypto import hash512, hash512_hex, pow_hash_hex
 
 ZERO_HASH_512 = "00" * 64
 MAX_512_BIT = (1 << 512) - 1
@@ -182,7 +182,12 @@ class BlockHeader:
         )
 
     def block_hash(self) -> str:
+        """Canonical block identifier (double SHA-512)."""
         return hash512_hex(self.serialize())
+
+    def pow_hash(self) -> str:
+        """Proof-of-Work puzzle digest (ANAXR-PoW multi-algorithm memory-mixed hash)."""
+        return pow_hash_hex(self.serialize())
 
     def to_dict(self) -> dict[str, Any]:
         return {

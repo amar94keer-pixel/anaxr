@@ -5,12 +5,15 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import threading
+
 from anaxr import COIN, COIN_NAME, TICKER
 from anaxr.consensus import ChainParams
 from anaxr.crypto import htlc_address, make_htlc_script, make_multisig_script, multisig_address, sha512
 from anaxr.miner import mine_block
 from anaxr.models import bits_to_difficulty, bits_to_target
 from anaxr.node import ANAXRNode, build_signed_transaction, make_http_server
+from anaxr.p2p import P2PManager, P2PTCPServer
 from anaxr.storage import ChainStorage, WalletStore
 
 
@@ -61,12 +64,13 @@ def main(argv: list[str] | None = None) -> int:
     h_parser.add_argument("--refund-pubkey", required=True, help="Refund compressed pubkey hex")
     h_parser.add_argument("--locktime", type=int, required=True, help="Block height after which refund is valid")
 
-    # node
-    n_parser = sub.add_parser("node", help="Run an HTTP/JSON P2P+RPC node")
+    # node (Binary TCP P2P + optional HTTP RPC)
+    n_parser = sub.add_parser("node", help="Run a binary TCP P2P node (plus optional HTTP RPC)")
     n_parser.add_argument("--host", default="127.0.0.1")
-    n_parser.add_argument("--port", type=int, default=8333)
-    n_parser.add_argument("--self-url", default=None, help="Advertised URL for peer discovery")
-    n_parser.add_argument("--peers", nargs="*", default=[], help="Seed peer URLs, e.g. http://127.0.0.1:8334")
+    n_parser.add_argument("--port", type=int, default=8333, help="Binary TCP P2P port (default: 8333)")
+    n_parser.add_argument("--rpc-port", type=int, default=0, help="Optional HTTP/JSON RPC port (0 = disabled)")
+    n_parser.add_argument("--self-addr", default=None, help="Advertised host:port for TCP peer discovery")
+    n_parser.add_argument("--peers", nargs="*", default=[], help="Seed TCP peers, e.g. 127.0.0.1:8334")
     n_parser.add_argument("--sync-interval", type=float, default=15.0, help="Background peer sync interval (sec)")
 
     args = parser.parse_args(argv)
@@ -122,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "status":
         max_target = bits_to_target(params.genesis_bits)
         tip_bits = chain.blocks[-1].header.bits if chain.blocks else params.genesis_bits
-        print(f"Coin:       {COIN_NAME} ({TICKER}) [double SHA-512]")
+        print(f"Coin:       {COIN_NAME} ({TICKER}) [ANAXR-PoW: SHA-512 + BLAKE2b-8KB + SHA3-512]")
         print(f"Height:     {chain.height}")
         print(f"Difficulty: {bits_to_difficulty(tip_bits, max_target):.6f}")
         print(f"Minted:     {chain.total_minted / COIN:.8f} {TICKER}")
@@ -152,18 +156,28 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "node":
-        self_url = args.self_url or f"http://{args.host}:{args.port}"
-        node = ANAXRNode(chain=chain, storage=storage, peers=args.peers, self_url=self_url)
-        node.discover_peers()
-        node.sync_with_peers()
-        node.start_background_sync(interval_sec=args.sync_interval)
-        server = make_http_server(node, host=args.host, port=args.port)
-        print(f"{COIN_NAME} node listening on {self_url} (height={chain.height}, peers={len(node.peers)})")
+        self_addr = args.self_addr or f"{args.host}:{args.port}"
+        p2p_mgr = P2PManager(chain=chain, storage=storage, tcp_peers=args.peers, self_tcp_addr=self_addr)
+        p2p_mgr.discover_peers()
+        p2p_mgr.sync_with_peers()
+        p2p_mgr.start_background_sync(interval_sec=args.sync_interval)
+        tcp_server = P2PTCPServer((args.host, args.port), p2p_mgr)
+
+        rpc_server = None
+        if args.rpc_port > 0:
+            rpc_node = ANAXRNode(chain=chain, storage=storage)
+            rpc_server = make_http_server(rpc_node, host=args.host, port=args.rpc_port)
+            threading.Thread(target=rpc_server.serve_forever, daemon=True).start()
+            print(f"{COIN_NAME} HTTP RPC listening on http://{args.host}:{args.rpc_port}")
+
+        print(f"{COIN_NAME} binary TCP P2P node listening on {self_addr} (height={chain.height}, peers={len(p2p_mgr.tcp_peers)})")
         try:
-            server.serve_forever()
+            tcp_server.serve_forever()
         except KeyboardInterrupt:
-            node.stop_background_sync()
-            server.shutdown()
+            p2p_mgr.stop_background_sync()
+            tcp_server.shutdown()
+            if rpc_server is not None:
+                rpc_server.shutdown()
         return 0
 
     return 0

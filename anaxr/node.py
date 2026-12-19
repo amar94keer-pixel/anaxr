@@ -204,7 +204,7 @@ class ANAXRNode:
             return {
                 "coin": COIN_NAME,
                 "ticker": TICKER,
-                "hash_algorithm": "double-SHA-512",
+                "hash_algorithm": "ANAXR-PoW (SHA-512 + 8KB BLAKE2b + SHA3-512)",
                 "height": self.chain.height,
                 "tip_hash": self.chain.blocks[-1].block_hash() if self.chain.blocks else None,
                 "next_bits": hex(self.chain.next_bits()),
