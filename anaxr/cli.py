@@ -10,11 +10,14 @@ import threading
 from anaxr import COIN, COIN_NAME, TICKER
 from anaxr.consensus import ChainParams
 from anaxr.crypto import htlc_address, make_htlc_script, make_multisig_script, multisig_address, sha512
+from anaxr.mainnet import MAINNET_SEED_PEERS, ensure_mainnet_genesis
 from anaxr.miner import mine_block
+from anaxr.miner_cli import run_remote_miner
 from anaxr.models import bits_to_difficulty, bits_to_target
 from anaxr.node import ANAXRNode, build_signed_transaction, make_http_server
 from anaxr.p2p import P2PManager, P2PTCPServer
 from anaxr.storage import ChainStorage, WalletStore
+from anaxr.web import WebLaunchpadApp, make_web_server
 
 
 def _default_data_dir() -> Path:
@@ -42,11 +45,18 @@ def main(argv: list[str] | None = None) -> int:
     s_parser.add_argument("--amount", type=float, required=True, help="Amount in ANX")
     s_parser.add_argument("--fee", type=float, default=0.0001, help="Fee in ANX")
 
-    # mine
-    m_parser = sub.add_parser("mine", help="Mine ANAXR blocks with double SHA-512 PoW")
+    # mine (local solo)
+    m_parser = sub.add_parser("mine", help="Mine ANAXR blocks directly to local chain.db")
     m_parser.add_argument("--address", required=True, help="Reward address")
     m_parser.add_argument("--blocks", type=int, default=1, help="Number of blocks to mine")
     m_parser.add_argument("--workers", type=int, default=1, help="CPU worker processes")
+
+    # miner (remote TCP continuous miner)
+    rm_parser = sub.add_parser("miner", help="Run standalone miner against a live ANAXR TCP node")
+    rm_parser.add_argument("--node", default="127.0.0.1:8333", help="Node TCP address (host:port)")
+    rm_parser.add_argument("--address", required=True, help="Reward address")
+    rm_parser.add_argument("--workers", type=int, default=1, help="CPU worker processes")
+    rm_parser.add_argument("--blocks", type=int, default=0, help="Blocks to mine (0 = continuous)")
 
     # status
     sub.add_parser("status", help="Show local chain status")
@@ -64,6 +74,11 @@ def main(argv: list[str] | None = None) -> int:
     h_parser.add_argument("--refund-pubkey", required=True, help="Refund compressed pubkey hex")
     h_parser.add_argument("--locktime", type=int, required=True, help="Block height after which refund is valid")
 
+    # web (Web Wallet & Launchpad)
+    web_parser = sub.add_parser("web", help="Launch the ANAXR Web Wallet & Launchpad UI")
+    web_parser.add_argument("--host", default="127.0.0.1")
+    web_parser.add_argument("--port", type=int, default=8080)
+
     # node (Binary TCP P2P + optional HTTP RPC)
     n_parser = sub.add_parser("node", help="Run a binary TCP P2P node (plus optional HTTP RPC)")
     n_parser.add_argument("--host", default="127.0.0.1")
@@ -79,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     wallet = WalletStore(data_dir / "wallet.json")
     params = ChainParams()
     chain = storage.load_chain(params=params)
+    ensure_mainnet_genesis(chain, storage=storage)
 
     if args.command == "wallet":
         if args.wallet_cmd == "new":
@@ -123,6 +139,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
+    if args.command == "miner":
+        run_remote_miner(args.node, args.address, workers=args.workers, blocks=args.blocks)
+        return 0
+
     if args.command == "status":
         max_target = bits_to_target(params.genesis_bits)
         tip_bits = chain.blocks[-1].header.bits if chain.blocks else params.genesis_bits
@@ -155,9 +175,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Redeem Script:  {script}")
         return 0
 
+    if args.command == "web":
+        app = WebLaunchpadApp(data_dir=data_dir, params=params)
+        web_srv = make_web_server(app, host=args.host, port=args.port)
+        print(f"{COIN_NAME} Web Wallet & Launchpad running at http://{args.host}:{args.port}")
+        try:
+            web_srv.serve_forever()
+        except KeyboardInterrupt:
+            web_srv.shutdown()
+        return 0
+
     if args.command == "node":
         self_addr = args.self_addr or f"{args.host}:{args.port}"
-        p2p_mgr = P2PManager(chain=chain, storage=storage, tcp_peers=args.peers, self_tcp_addr=self_addr)
+        combined_peers = list(dict.fromkeys([*MAINNET_SEED_PEERS, *args.peers]))
+        p2p_mgr = P2PManager(chain=chain, storage=storage, tcp_peers=combined_peers, self_tcp_addr=self_addr)
         p2p_mgr.discover_peers()
         p2p_mgr.sync_with_peers()
         p2p_mgr.start_background_sync(interval_sec=args.sync_interval)

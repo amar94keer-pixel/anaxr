@@ -11,6 +11,7 @@ import pytest
 
 from anaxr import COIN
 from anaxr.consensus import Blockchain, ChainParams, block_subsidy, compute_next_bits
+from anaxr.mainnet import MAINNET_GENESIS_HASH, ensure_mainnet_genesis
 from anaxr.crypto import (
     base58check_decode,
     compute_merkle_root,
@@ -27,6 +28,7 @@ from anaxr.crypto import (
     verify_signature,
 )
 from anaxr.miner import mine_block
+from anaxr.miner_cli import run_remote_miner
 from anaxr.models import Block, bits_to_target, target_to_bits
 from anaxr.node import (
     ANAXRNode,
@@ -38,6 +40,7 @@ from anaxr.node import (
 )
 from anaxr.p2p import P2PManager, P2PTCPServer, encode_frame, recv_frame, send_frame
 from anaxr.storage import ChainStorage, WalletStore
+from anaxr.web import WebLaunchpadApp, make_web_server
 
 
 def _fast_params() -> ChainParams:
@@ -377,3 +380,72 @@ def test_binary_tcp_p2p_handshake_discovery_and_sync(tmp_path: Path) -> None:
     finally:
         srv1.shutdown()
         srv2.shutdown()
+
+
+def test_remote_tcp_miner_getwork_and_submit(tmp_path: Path) -> None:
+    params = _fast_params()
+    chain = Blockchain(params=params)
+    miner_addr = WalletStore(tmp_path / "m.json").create_address("miner")["address"]
+
+    mgr = P2PManager(chain=chain)
+    srv = P2PTCPServer(("127.0.0.1", 0), mgr)
+    node_addr = f"127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        mined = run_remote_miner(node_addr=node_addr, reward_address=miner_addr, workers=1, blocks=2)
+        assert mined == 2
+        assert chain.height == 1
+        assert chain.balance_of(miner_addr) == 100 * COIN
+    finally:
+        srv.shutdown()
+
+
+def test_web_wallet_and_launchpad_api(tmp_path: Path) -> None:
+    import json
+    import urllib.request
+
+    app = WebLaunchpadApp(data_dir=tmp_path, params=_fast_params())
+    srv = make_web_server(app, host="127.0.0.1", port=0)
+    base = f"http://127.0.0.1:{srv.server_port}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        html = urllib.request.urlopen(f"{base}/", timeout=3).read().decode("utf-8")
+        assert "ANAXR (ANX)" in html
+
+        def post(path: str, data: dict) -> dict:
+            req = urllib.request.Request(
+                f"{base}{path}",
+                data=json.dumps(data).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            return json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+
+        w2 = post("/api/wallet/new", {"label": "recipient"})
+        assert w2["ok"]
+        ov = json.loads(urllib.request.urlopen(f"{base}/api/overview", timeout=3).read().decode("utf-8"))
+        default_addr = ov["wallets"][0]["address"]
+
+        mined = post("/api/mine", {"address": default_addr, "blocks": 1})
+        assert mined["ok"] and mined["height"] == 0
+
+        sent = post("/api/send", {"from_address": default_addr, "to_address": w2["address"], "amount_anx": 10.0})
+        assert sent["ok"]
+
+        mined2 = post("/api/mine", {"address": default_addr, "blocks": 1})
+        assert mined2["ok"] and mined2["height"] == 1
+
+        ov2 = json.loads(urllib.request.urlopen(f"{base}/api/overview", timeout=3).read().decode("utf-8"))
+        balances = {w["address"]: w["balance_anx"] for w in ov2["wallets"]}
+        assert balances[w2["address"]] == 10.0
+    finally:
+        srv.shutdown()
+
+
+def test_official_mainnet_genesis_block_valid() -> None:
+    chain = Blockchain(params=ChainParams())
+    assert ensure_mainnet_genesis(chain)
+    assert chain.height == 0
+    assert chain.blocks[0].block_hash() == MAINNET_GENESIS_HASH
+    # Idempotent if called again
+    assert not ensure_mainnet_genesis(chain)

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ANAXR (ANX) — Fair-Launch Proof-of-Work Cryptocurrency</title>
+  <style>
+    :root { --bg:#080c14; --card:#111827; --border:#1f2937; --text:#f3f4f6; --muted:#9ca3af; --accent:#4f8cff; --green:#22c55e; }
+    * { box-sizing:border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); line-height:1.6; }
+    .wrap { max-width:980px; margin:0 auto; padding:36px 20px; }
+    .hero { text-align:center; padding:48px 0 36px; }
+    .pill { display:inline-block; background:#172554; color:#93c5fd; padding:5px 12px; border-radius:999px; font-size:12px; font-weight:600; margin-bottom:14px; }
+    h1 { font-size:42px; margin:0 0 12px; letter-spacing:-.5px; }
+    .sub { color:var(--muted); max-width:680px; margin:0 auto 26px; font-size:17px; }
+    .btns { display:flex; gap:12px; justify-content:center; flex-wrap:wrap; }
+    a.btn { background:var(--accent); color:#fff; text-decoration:none; padding:12px 22px; border-radius:10px; font-weight:600; }
+    a.btn.sec { background:#1f2937; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:16px; margin:28px 0; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:20px; }
+    .k { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.6px; }
+    .v { font-size:20px; font-weight:700; margin-top:6px; }
+    pre { background:#05080f; border:1px solid var(--border); border-radius:10px; padding:16px; overflow:auto; font-size:13px; color:#d1d5db; }
+    footer { text-align:center; color:var(--muted); font-size:13px; margin-top:44px; padding-top:20px; border-top:1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="hero">
+      <div class="pill">FAIR-LAUNCH PROOF-OF-WORK • NO PRE-MINE • NO ICO</div>
+      <h1>ANAXR (ANX)</h1>
+      <p class="sub">
+        A Bitcoin-style UTXO cryptocurrency powered by <strong>ANAXR-PoW</strong>
+        (SHA-512 &rarr; 8 KB BLAKE2b-512 &rarr; SHA3-512), binary TCP P2P networking,
+        2-of-3 multisig escrow, and HTLC atomic swaps.
+      </p>
+      <div class="btns">
+        <a class="btn" href="https://github.com/amar94keer-pixel/anaxr">View Source on GitHub</a>
+        <a class="btn sec" href="#quickstart">Start Mining</a>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card"><div class="k">Max Supply</div><div class="v">21,000,000 ANX</div></div>
+      <div class="card"><div class="k">Block Reward</div><div class="v">50 ANX (halves / 210k)</div></div>
+      <div class="card"><div class="k">Target Block Time</div><div class="v">30 Seconds</div></div>
+      <div class="card"><div class="k">PoW Algorithm</div><div class="v">ANAXR-PoW (512-bit)</div></div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h3>ASIC-Resistant PoW</h3>
+        <p style="color:var(--muted);margin:0">Chained SHA-512, 8 KB BLAKE2b scratchpad mixing, and SHA3-512 stops off-the-shelf SHA-256 ASICs so CPU/GPU miners can participate fairly.</p>
+      </div>
+      <div class="card">
+        <h3>P2P Trading Built In</h3>
+        <p style="color:var(--muted);margin:0">Native M-of-N Multisig Escrow and SHA-512 Hash Time-Locked Contracts (HTLC) enable trustless OTC trades and cross-chain atomic swaps.</p>
+      </div>
+      <div class="card">
+        <h3>Hardened Binary TCP P2P</h3>
+        <p style="color:var(--muted);margin:0">Length-prefixed binary TCP frames on port 8333 with double SHA-512 checksums, headers-first sync, Median-Time-Past, and genesis pinning.</p>
+      </div>
+    </section>
+
+    <section id="quickstart" class="card">
+      <h2 style="margin-top:0">3-Step Quick Start</h2>
+      <pre>git clone https://github.com/amar94keer-pixel/anaxr.git
+cd anaxr
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -e .
+
+# Option A: Open the Web Wallet &amp; 1-Click Launchpad (http://127.0.0.1:8080)
+.venv\Scripts\python.exe -m anaxr.cli web --port 8080
+
+# Option B: Run a Binary TCP P2P Node + Multi-Core Miner
+.venv\Scripts\python.exe -m anaxr.cli node --port 8333
+.venv\Scripts\python.exe -m anaxr.miner_cli --node 127.0.0.1:8333 --address &lt;YOUR_ANX_ADDRESS&gt; --workers 4</pre>
+    </section>
+
+    <footer>
+      ANAXR (ANX) Open-Source Proof-of-Work Network • Mainnet Genesis Locked
+    </footer>
+  </div>
+</body>
+</html>

@@ -91,9 +91,8 @@ def _mp_worker(args: tuple[bytes, bytes, int, int, mp.Event, mp.Queue]) -> None:
         nonce += step
 
 
-def mine_block(chain: Blockchain, reward_address: str, workers: int = 1, timestamp: int | None = None) -> MiningResult:
-    """Mine a valid block on `chain` using `workers` CPU processes."""
-    candidate = build_candidate_block(chain, reward_address=reward_address, timestamp=timestamp)
+def mine_candidate_block(candidate: Block, workers: int = 1) -> MiningResult:
+    """Solve `ANAXR-PoW` for an already-constructed candidate `Block`."""
     target = bits_to_target(candidate.header.bits)
     target_bytes = target.to_bytes(64, "big")
     prefix = candidate.header.serialize()[:-8]
@@ -124,3 +123,9 @@ def mine_block(chain: Blockchain, reward_address: str, workers: int = 1, timesta
     elapsed = time.perf_counter() - t0
     candidate.header.nonce = nonce
     return MiningResult(block=candidate, hashes=hashes, elapsed_seconds=elapsed)
+
+
+def mine_block(chain: Blockchain, reward_address: str, workers: int = 1, timestamp: int | None = None) -> MiningResult:
+    """Build and mine a valid block on `chain` using `workers` CPU processes."""
+    candidate = build_candidate_block(chain, reward_address=reward_address, timestamp=timestamp)
+    return mine_candidate_block(candidate, workers=workers)

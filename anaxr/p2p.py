@@ -10,7 +10,8 @@ import threading
 from typing import Any
 
 from anaxr.consensus import Blockchain, compute_next_bits
-from anaxr.crypto import hash512
+from anaxr.crypto import hash512, is_valid_address
+from anaxr.miner import build_candidate_block
 from anaxr.models import ZERO_HASH_512, Block, BlockHeader, Transaction, bits_to_target, block_work
 from anaxr.storage import ChainStorage
 
@@ -146,6 +147,15 @@ class P2PManager:
                 blocks = [b.to_dict() for b in self.chain.blocks[start : start + limit]]
                 total_h = self.chain.height
             return "blocks", {"blocks": blocks, "total_height": total_h}
+
+        if command == "getwork":
+            reward_addr = str(payload.get("address", "")).strip()
+            if not is_valid_address(reward_addr):
+                return "reject", {"error": f"Invalid reward address: {reward_addr!r}"}
+            with self.lock:
+                candidate = build_candidate_block(self.chain, reward_address=reward_addr)
+                height = len(self.chain.blocks)
+            return "work", {"block": candidate.to_dict(), "height": height}
 
         if command == "tx":
             tx = Transaction.from_dict(payload)
