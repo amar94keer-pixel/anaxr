@@ -1,12 +1,16 @@
-"""Official ANAXR (ANX) Mainnet Genesis Block and default seed-peer configuration."""
+"""Official ANAXR (ANX) Mainnet Genesis Block, parameters, and seed-peer configuration."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from anaxr.consensus import Blockchain
+from anaxr import COIN
+from anaxr.consensus import Blockchain, ChainParams
 from anaxr.models import ZERO_HASH_512, Block
 from anaxr.storage import ChainStorage
+
+# Official mainnet consensus rules: 10,000,000 ANX genesis + 11,000,000 ANX mineable = 21,000,000 ANX max
+MAINNET_PARAMS = ChainParams(genesis_premine=10_000_000 * COIN)
 
 # Add your always-on public VPS seed nodes here as "IP:8333" (or "seed.yourdomain.com:8333")
 MAINNET_SEED_PEERS: list[str] = []
@@ -15,10 +19,10 @@ MAINNET_GENESIS_DICT: dict[str, Any] = {
     "header": {
         "version": 1,
         "prev_block_hash": ZERO_HASH_512,
-        "merkle_root": "1376acb7823a07f582656a9c339c989a4246d22870e645e829273b60ccaf4fba49170ecf119dfd37c4f7ec98dffa759658ee4bfda3ad6598d5fc47d403d2d48c",
+        "merkle_root": "4b71def6f9a797d8ad899b85d118ffbd283ff4c3ad67784db37915853f16ed8cb9c032f874e4fc100a86e0b082c4b2e2dd6a01142e58c591c0936550f0bf905b",
         "timestamp": 1766159400,
         "bits": 1058013184,
-        "nonce": 1096,
+        "nonce": 1309,
     },
     "transactions": [
         {
@@ -27,14 +31,14 @@ MAINNET_GENESIS_DICT: dict[str, Any] = {
                 {
                     "prev_txid": ZERO_HASH_512,
                     "prev_vout": 4294967295,
-                    "signature": "ANAXR Mainnet Genesis 2026",
+                    "signature": "ANAXR Mainnet Genesis 2026 (10M Treasury)",
                     "pubkey": "ANAXR/SHA512",
                 }
             ],
             "outputs": [
                 {
-                    "amount": 5000000000,
-                    "address": "ARfKWGgg1mjxrZG58urRiFdKfh99JXQ4E5",
+                    "amount": 1_000_000_000_000_000,
+                    "address": "AdHdiKwnBPeEFZYmCLaNTaeso5R36fDU1E",
                 }
             ],
             "locktime": 0,
@@ -42,7 +46,7 @@ MAINNET_GENESIS_DICT: dict[str, Any] = {
     ],
 }
 
-MAINNET_GENESIS_HASH = "021b440c0f68e7094cb1b9e808e9655f308305024702f517608ad425a90201508eb7528107161d748f8f4cd46c0f9981e91db6f09b17d45447eeeb391e12e9b6"
+MAINNET_GENESIS_HASH = "575918535a9dea8a161a670ebe0aa0392381d43c209e44a366d05ee0e714dd7f6671865c47b2fcb2550879ba917781b279004f8d29bd8d0e47e76b93a2dae313"
 
 
 def get_mainnet_genesis_block() -> Block:

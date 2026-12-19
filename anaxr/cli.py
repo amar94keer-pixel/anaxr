@@ -11,7 +11,7 @@ import threading
 from anaxr import COIN, COIN_NAME, TICKER
 from anaxr.consensus import ChainParams
 from anaxr.crypto import htlc_address, make_htlc_script, make_multisig_script, multisig_address, sha512
-from anaxr.mainnet import MAINNET_SEED_PEERS, ensure_mainnet_genesis
+from anaxr.mainnet import MAINNET_PARAMS, MAINNET_SEED_PEERS, ensure_mainnet_genesis
 from anaxr.miner import mine_block
 from anaxr.miner_cli import run_remote_miner
 from anaxr.models import bits_to_difficulty, bits_to_target
@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     data_dir: Path = args.data_dir
     storage = ChainStorage(data_dir / "chain.db")
     wallet = WalletStore(data_dir / "wallet.json")
-    params = ChainParams()
+    params = MAINNET_PARAMS
     chain = storage.load_chain(params=params)
     ensure_mainnet_genesis(chain, storage=storage)
 

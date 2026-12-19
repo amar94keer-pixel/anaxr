@@ -7,6 +7,7 @@ from pathlib import Path
 
 from anaxr import COIN, COIN_NAME, TICKER
 from anaxr.cli import _default_data_dir, main as cli_main
+from anaxr.mainnet import MAINNET_PARAMS, ensure_mainnet_genesis
 from anaxr.storage import ChainStorage, WalletStore
 
 
@@ -26,7 +27,8 @@ def main() -> int:
     while True:
         storage = ChainStorage(data_dir / "chain.db")
         wallet = WalletStore(data_dir / "wallet.json")
-        chain = storage.load_chain()
+        chain = storage.load_chain(params=MAINNET_PARAMS)
+        ensure_mainnet_genesis(chain, storage=storage)
         my_addr = _get_or_create_default_address(wallet)
         bal = chain.balance_of(my_addr) / COIN
 

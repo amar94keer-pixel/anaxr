@@ -17,7 +17,7 @@ Before applying, make sure you have **at least 2 always-on public seed nodes** r
 - **Coin Name:** ANAXR
 - **Ticker:** ANX
 - **Consensus:** Proof-of-Work (`ANAXR-PoW`: `SHA-512 → 8 KB BLAKE2b-512 → SHA3-512`)
-- **Max Supply:** `21,000,000 ANX` (0% pre-mine, fair launch)
+- **Max Supply:** `21,000,000 ANX` (`10,000,000 ANX` Genesis Treasury + `11,000,000 ANX` PoW Mineable)
 - **Block Reward:** `50 ANX` (halving every `210,000` blocks)
 - **Block Time:** `30 seconds` (retargeting every `10` blocks with 4x clamp + MTP)
 - **Smallest Unit:** `1 ANX = 100,000,000` base units (`8` decimals)

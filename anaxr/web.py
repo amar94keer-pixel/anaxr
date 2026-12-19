@@ -13,7 +13,7 @@ from typing import Any
 from anaxr import COIN, COIN_NAME, TICKER
 from anaxr.consensus import ChainParams
 from anaxr.crypto import htlc_address, is_valid_address, make_htlc_script, make_multisig_script, multisig_address, sha512
-from anaxr.mainnet import ensure_mainnet_genesis
+from anaxr.mainnet import MAINNET_PARAMS, ensure_mainnet_genesis
 from anaxr.miner import build_candidate_block, mine_candidate_block
 from anaxr.models import Block, bits_to_difficulty, bits_to_target
 from anaxr.node import build_signed_transaction
@@ -264,7 +264,7 @@ class WebLaunchpadApp:
 
     def __init__(self, data_dir: Path, params: ChainParams | None = None) -> None:
         self.data_dir = Path(data_dir)
-        self.params = params or ChainParams()
+        self.params = params or MAINNET_PARAMS
         self.storage = ChainStorage(self.data_dir / "chain.db")
         self.wallet = WalletStore(self.data_dir / "wallet.json")
         self.chain = self.storage.load_chain(params=self.params)

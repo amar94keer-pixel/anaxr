@@ -11,7 +11,7 @@ import pytest
 
 from anaxr import COIN
 from anaxr.consensus import Blockchain, ChainParams, block_subsidy, compute_next_bits
-from anaxr.mainnet import MAINNET_GENESIS_HASH, ensure_mainnet_genesis
+from anaxr.mainnet import MAINNET_GENESIS_HASH, MAINNET_PARAMS, ensure_mainnet_genesis
 from anaxr.crypto import (
     base58check_decode,
     compute_merkle_root,
@@ -456,10 +456,11 @@ def test_web_wallet_and_launchpad_api(tmp_path: Path) -> None:
 
 
 def test_official_mainnet_genesis_block_valid() -> None:
-    chain = Blockchain(params=ChainParams())
+    chain = Blockchain(params=MAINNET_PARAMS)
     assert ensure_mainnet_genesis(chain)
     assert chain.height == 0
     assert chain.blocks[0].block_hash() == MAINNET_GENESIS_HASH
+    assert chain.balance_of("AdHdiKwnBPeEFZYmCLaNTaeso5R36fDU1E") == 10_000_000 * COIN
     # Idempotent if called again
     assert not ensure_mainnet_genesis(chain)
 

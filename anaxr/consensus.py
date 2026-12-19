@@ -46,10 +46,13 @@ class ChainParams:
     genesis_bits: int = DEFAULT_GENESIS_BITS
     genesis_timestamp: int = 1766159400  # 2025-12-19T15:50:00Z
     max_future_drift: int = 7200  # 2 hours
+    genesis_premine: int = 0
 
 
 def block_subsidy(height: int, params: ChainParams) -> int:
     """Return block subsidy in base units at `height`."""
+    if height == 0 and params.genesis_premine > 0:
+        return params.genesis_premine
     halvings = height // params.halving_interval
     if halvings >= 64:
         return 0
