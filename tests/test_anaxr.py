@@ -449,3 +449,44 @@ def test_official_mainnet_genesis_block_valid() -> None:
     assert chain.blocks[0].block_hash() == MAINNET_GENESIS_HASH
     # Idempotent if called again
     assert not ensure_mainnet_genesis(chain)
+
+
+def test_bitcoin_compatible_json_rpc(tmp_path: Path) -> None:
+    import json
+    import urllib.request
+
+    params = _fast_params()
+    chain = Blockchain(params=params)
+    wallet = WalletStore(tmp_path / "rpc_wallet.json")
+    miner_addr = wallet.create_address("miner")["address"]
+
+    b0 = mine_block(chain, reward_address=miner_addr, timestamp=1_700_000_000)
+    assert chain.add_block(b0.block, now=1_700_000_000)[0]
+
+    node = ANAXRNode(chain=chain)
+    srv = make_http_server(node, host="127.0.0.1", port=0, wallet=wallet)
+    url = f"http://127.0.0.1:{srv.server_port}/"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        def rpc(method: str, rpc_params=None) -> dict:
+            body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": rpc_params or []}).encode("utf-8")
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+            return json.loads(urllib.request.urlopen(req, timeout=3).read().decode("utf-8"))
+
+        info = rpc("getblockchaininfo")["result"]
+        assert info["chain"] == "anaxr-main"
+        assert info["blocks"] == 0
+        assert rpc("getblockcount")["result"] == 0
+
+        bhash = rpc("getblockhash", [0])["result"]
+        blk = rpc("getblock", [bhash])["result"]
+        assert blk["height"] == 0 and blk["confirmations"] == 1
+
+        dest = rpc("getnewaddress", ["exchange-deposit"])["result"]
+        assert is_valid_address(dest)
+
+        txid = rpc("sendtoaddress", [dest, 12.0])["result"]
+        tx_info = rpc("getrawtransaction", [txid])["result"]
+        assert tx_info["txid"] == txid and tx_info["confirmations"] == 0
+    finally:
+        srv.shutdown()

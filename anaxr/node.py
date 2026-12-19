@@ -389,8 +389,14 @@ class ANAXRNode:
         self._stop_event.set()
 
 
-def make_http_server(node: ANAXRNode, host: str = "127.0.0.1", port: int = 8333) -> ThreadingHTTPServer:
-    """Create a ThreadingHTTPServer bound to `node`."""
+def make_http_server(
+    node: ANAXRNode,
+    host: str = "127.0.0.1",
+    port: int = 8333,
+    wallet: WalletStore | None = None,
+) -> ThreadingHTTPServer:
+    """Create a ThreadingHTTPServer bound to `node` (REST + Bitcoin-compatible JSON-RPC at POST /)."""
+    from anaxr.rpc import handle_json_rpc
 
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, code: int, payload: dict[str, Any]) -> None:
@@ -450,7 +456,15 @@ def make_http_server(node: ANAXRNode, host: str = "127.0.0.1", port: int = 8333)
                 self._send_json(400, {"error": "Invalid JSON"})
                 return
 
-            if self.path == "/tx":
+            if self.path == "/":
+                req_id = data.get("id")
+                method = data.get("method")
+                if not method:
+                    self._send_json(400, {"jsonrpc": "2.0", "id": req_id, "result": None, "error": {"code": -32600, "message": "Missing method"}})
+                    return
+                result, err = handle_json_rpc(node, wallet, str(method), data.get("params"))
+                self._send_json(200 if err is None else 400, {"jsonrpc": "2.0", "id": req_id, "result": result, "error": err})
+            elif self.path == "/tx":
                 tx = Transaction.from_dict(data)
                 ok, info = node.submit_transaction(tx, broadcast=True)
                 self._send_json(200 if ok else 400, {"ok": ok, "result": info})

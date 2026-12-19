@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
         rpc_server = None
         if args.rpc_port > 0:
             rpc_node = ANAXRNode(chain=chain, storage=storage)
-            rpc_server = make_http_server(rpc_node, host=args.host, port=args.rpc_port)
+            rpc_server = make_http_server(rpc_node, host=args.host, port=args.rpc_port, wallet=wallet)
             threading.Thread(target=rpc_server.serve_forever, daemon=True).start()
             print(f"{COIN_NAME} HTTP RPC listening on http://{args.host}:{args.rpc_port}")
 
